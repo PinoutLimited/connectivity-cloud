@@ -21,7 +21,7 @@ import {
 import { SignedEnvelopeSchema } from '@buf/robonomics_connectivity-protocol.bufbuild_es/crypto/v1/envelope_pb.js';
 import { create, toBinary } from '@bufbuild/protobuf';
 import type { Consumer, Producer } from '@platformatic/kafka';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBatcherService } from '../src/index.js';
 import type { BatcherConfig } from '../src/config.js';
 
@@ -139,10 +139,15 @@ function createFakeConsumer(lag: bigint): {
 
 function createFakeProducer(
   sent: Buffer[],
-  failures = { remaining: 0 }
+  commits: { partition: number; offset: bigint }[],
+  failures: {
+    remaining: number;
+    snapshots: { sent: number; commits: number }[];
+  }
 ): Producer {
   const fake = {
     async send({ messages }: { messages: { topic: string; value: Buffer }[] }) {
+      failures.snapshots.push({ sent: sent.length, commits: commits.length });
       if (failures.remaining > 0) {
         failures.remaining -= 1;
         throw new Error('kafka unavailable');
@@ -156,7 +161,11 @@ function createFakeProducer(
   return fake as unknown as Producer;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const services: ReturnType<typeof createBatcherService>[] = [];
+
+afterEach(async () => {
+  for (const service of services.splice(0)) await service.stop();
+});
 
 function setup(
   overrides: Partial<BatcherConfig>,
@@ -164,10 +173,13 @@ function setup(
 ) {
   const { consumer, commits, push } = createFakeConsumer(options.lag ?? 0n);
   const sent: Buffer[] = [];
-  const failures = { remaining: options.failures ?? 0 };
+  const failures = {
+    remaining: options.failures ?? 0,
+    snapshots: [] as { sent: number; commits: number }[],
+  };
   const service = createBatcherService(testConfig(overrides), {
     createConsumer: () => consumer,
-    createProducer: () => createFakeProducer(sent, failures),
+    createProducer: () => createFakeProducer(sent, commits, failures),
     createHealthServer: () =>
       ({
         close(callback: (error?: Error) => void) {
@@ -175,7 +187,8 @@ function setup(
         },
       }) as unknown as import('node:http').Server,
   });
-  return { service, commits, push, sent };
+  services.push(service);
+  return { service, commits, push, sent, failures };
 }
 
 describe('batcher flush timing', () => {
@@ -187,14 +200,16 @@ describe('batcher flush timing', () => {
     await service.start();
     push(createAuthorizedMessage(0, 0n));
     push(createAuthorizedMessage(0, 1n));
-    await sleep(50);
+    await vi.waitFor(() => expect(service.getMetrics().consumed).toBe(2), {
+      timeout: 10000,
+    });
 
     expect(sent).toHaveLength(0);
     expect(commits).toHaveLength(0);
 
     await service.stop();
     expect(sent).toHaveLength(1);
-  });
+  }, 15000);
 
   it('flushes immediately once the batch is full', async () => {
     const { service, commits, push, sent } = setup({
@@ -203,50 +218,58 @@ describe('batcher flush timing', () => {
     });
     await service.start();
     for (let i = 0n; i < 3n; i++) push(createAuthorizedMessage(0, i));
-    await sleep(50);
-
+    await vi.waitFor(
+      () => expect(commits).toEqual([{ partition: 0, offset: 3n }]),
+      { timeout: 10000 }
+    );
     expect(sent).toHaveLength(1);
-    expect(commits).toEqual([{ partition: 0, offset: 3n }]);
     await service.stop();
-  });
+  }, 15000);
 
   it('flushes a partial batch within the timeout of the first event despite continuous traffic', async () => {
-    const { service, push, sent } = setup({
-      batchSize: 100,
-      batchTimeoutMs: 200,
+    const { service, commits, push, sent } = setup({
+      batchSize: 1000000,
+      batchTimeoutMs: 400,
     });
     await service.start();
 
     // Events keep arriving more often than the timeout; a timer reset on each
     // event would postpone the flush forever.
-    for (let i = 0n; i < 6n; i++) {
-      push(createAuthorizedMessage(0, i));
-      await sleep(60);
+    let offset = 0n;
+    push(createAuthorizedMessage(0, offset++));
+    const traffic = setInterval(() => {
+      push(createAuthorizedMessage(0, offset++));
+    }, 50);
+    try {
+      await vi.waitFor(() => expect(commits.length).toBeGreaterThanOrEqual(1), {
+        timeout: 10000,
+      });
+      expect(service.getMetrics().consumed).toBeGreaterThan(1);
+      expect(sent.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      clearInterval(traffic);
     }
-
-    expect(sent.length).toBeGreaterThanOrEqual(1);
     await service.stop();
-  });
+  }, 15000);
 
   it('keeps a failed batch for retry and commits only after a successful publish', async () => {
-    const { service, commits, push, sent } = setup(
+    const { service, commits, push, sent, failures } = setup(
       { batchSize: 2, batchTimeoutMs: 100 },
       { failures: 1 }
     );
     await service.start();
     push(createAuthorizedMessage(0, 0n));
     push(createAuthorizedMessage(0, 1n));
-    await sleep(50);
-
-    // First publish failed: nothing produced or committed yet.
-    expect(sent).toHaveLength(0);
-    expect(commits).toHaveLength(0);
+    await vi.waitFor(
+      () => expect(commits).toEqual([{ partition: 0, offset: 2n }]),
+      { timeout: 10000 }
+    );
+    expect(failures.snapshots).toEqual([
+      { sent: 0, commits: 0 },
+      { sent: 0, commits: 0 },
+    ]);
     expect(service.getMetrics().produceFailure).toBe(1);
-
-    // The re-attached batch is retried by the timer.
-    await sleep(250);
     expect(sent).toHaveLength(1);
-    expect(commits).toEqual([{ partition: 0, offset: 2n }]);
     await service.stop();
-  });
+  }, 15000);
 });
