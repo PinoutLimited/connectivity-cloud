@@ -20,6 +20,7 @@ import {
 } from '@scp/core';
 import { create, toBinary } from '@bufbuild/protobuf';
 import type { ApiPromise } from '@polkadot/api';
+import { blake2AsU8a } from '@polkadot/util-crypto';
 import type { Consumer, Producer } from '@platformatic/kafka';
 import { describe, expect, it, vi } from 'vitest';
 import { createBlockchainAnchorService } from '../src/index.js';
@@ -398,7 +399,7 @@ function createBatchedMessage(
     sensorIds: [Buffer.alloc(32, 1)],
     uncompressedSize: payload.length * 2,
     compressedSize: payload.length,
-    payloadHash: Buffer.alloc(32, 3),
+    payloadHash: blake2AsU8a(payload, 256),
   });
   const envelope = create(EnvelopeSchema, {
     eventId,
