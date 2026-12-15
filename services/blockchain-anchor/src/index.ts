@@ -276,6 +276,9 @@ async function getAnchoredPayload(
 ): Promise<Uint8Array | null> {
   const finalizedHead = await api.rpc.chain.getFinalizedHead();
   const finalizedApi = await api.at(finalizedHead);
+  if (typeof finalizedApi.query.cps?.payload !== 'function') {
+    throw new Error('cps.payload storage query not found at finalized head');
+  }
   const raw = (await finalizedApi.query.cps.payload(
     nodeId
   )) as unknown as OptionBytesCodec;

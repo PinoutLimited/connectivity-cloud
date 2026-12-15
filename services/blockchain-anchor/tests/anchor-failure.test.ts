@@ -159,6 +159,21 @@ describe('blockchain-anchor resilience', () => {
     await test.service.stop();
   });
 
+  it.each([{}, { cps: {} }])(
+    'fails closed when the finalized CPS payload query is unavailable',
+    async (query) => {
+      const test = setup([record()]);
+      test.api.at = vi.fn(async () => ({
+        query,
+      })) as unknown as ApiPromise['at'];
+      await test.service.start();
+      await vi.waitFor(() => expect(test.recover).toHaveBeenCalledOnce());
+      expect(test.submit).not.toHaveBeenCalled();
+      expect(test.commits).toEqual([]);
+      await test.service.stop();
+    }
+  );
+
   it('changes readiness on loop rejection without affecting liveness', async () => {
     let fail!: (error: Error) => void;
     const query = new Promise<unknown>((_resolve, reject) => {
