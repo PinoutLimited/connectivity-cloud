@@ -19,10 +19,11 @@ import { noise } from '@chainsafe/libp2p-noise';
 import { yamux } from '@chainsafe/libp2p-yamux';
 import { tcp } from '@libp2p/tcp';
 import { identify } from '@libp2p/identify';
-import { generateKeyPair } from '@libp2p/crypto/keys';
-import { describe, expect, it, afterEach } from 'vitest';
+import { generateKeyPair, generateKeyPairFromSeed } from '@libp2p/crypto/keys';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
   createLibp2pPubsubClient,
+  loadLibp2pIdentity,
   type Libp2pPubsubClient,
 } from '../src/libp2p-node.js';
 import type { PubsubBroadcasterConfig } from '../src/config.js';
@@ -30,6 +31,37 @@ import { messageIdFn } from '../src/message-id.js';
 
 const TEST_TOPIC = 'sensors.social/telemetry/v1';
 const OTHER_TOPIC = 'sensors.social/other/v1';
+
+describe('libp2p identity', () => {
+  it('preserves seeded keys and signs and verifies v2 byte lists', async () => {
+    const seed = new Uint8Array(32).fill(1);
+    const expected = await generateKeyPairFromSeed('Ed25519', seed);
+    const key = await loadLibp2pIdentity(Buffer.from(seed).toString('hex'));
+    const data = new TextEncoder().encode('test message');
+    const list = { subarray: () => data } as Parameters<typeof key.sign>[0];
+
+    expect(key.raw).toEqual(expected.raw);
+    expect(key.publicKey.raw).toEqual(expected.publicKey.raw);
+    expect(key.publicKey.toString()).toBe(expected.publicKey.toString());
+    const signature = await key.sign(list);
+    expect(await expected.publicKey.verify(data, signature)).toBe(true);
+    expect(await key.publicKey.verify(list, signature)).toBe(true);
+    expect(await key.publicKey.verify(new Uint8Array([0]), signature)).toBe(
+      false
+    );
+  });
+
+  it('generates ephemeral keys and rejects invalid seeds', async () => {
+    const onEphemeral = vi.fn();
+    const first = await loadLibp2pIdentity(undefined, onEphemeral);
+    const second = await loadLibp2pIdentity(undefined);
+    expect(onEphemeral).toHaveBeenCalledOnce();
+    expect(first.raw).not.toEqual(second.raw);
+    await expect(loadLibp2pIdentity('invalid')).rejects.toThrow(
+      'libp2p private key seed must be 32-byte hex'
+    );
+  });
+});
 
 async function createSubscriberNode(subscribeTopics = [TEST_TOPIC]) {
   const privateKey = await generateKeyPair('Ed25519');

@@ -276,6 +276,9 @@ async function getAnchoredPayload(
 ): Promise<Uint8Array | null> {
   const finalizedHead = await api.rpc.chain.getFinalizedHead();
   const finalizedApi = await api.at(finalizedHead);
+  if (typeof finalizedApi.query.cps?.payload !== 'function') {
+    throw new Error('cps.payload storage query not found at finalized head');
+  }
   const raw = (await finalizedApi.query.cps.payload(
     nodeId
   )) as unknown as OptionBytesCodec;
@@ -881,15 +884,17 @@ export function createBlockchainAnchorService(
                   TelemetryBatchedPayloadSchema,
                   envelope.payload
                 ) as TelemetryBatchedPayload;
-if (
-  !payload.batchId ||
-  payload.payload.length === 0 ||
-  payload.compressedSize !== payload.payload.length ||
-  payload.payloadHash.length !== 32 ||
-  !bytesEqual(payload.payloadHash, blake2AsU8a(payload.payload, 256))
-) {
-  throw new Error('MALFORMED_ENVELOPE');
-}
+                if (
+                  !payload.batchId ||
+                  payload.payload.length === 0 ||
+                  payload.compressedSize !== payload.payload.length ||
+                  payload.payloadHash.length !== 32 ||
+                  !bytesEqual(
+                    payload.payloadHash,
+                    blake2AsU8a(payload.payload, 256)
+                  )
+                ) {
+                  throw new Error('MALFORMED_ENVELOPE');
                 }
               } catch (error) {
                 const invalidReason =

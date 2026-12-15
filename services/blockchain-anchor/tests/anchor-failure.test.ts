@@ -20,6 +20,7 @@ import {
 } from '@scp/core';
 import { create, toBinary } from '@bufbuild/protobuf';
 import type { ApiPromise } from '@polkadot/api';
+import { blake2AsU8a } from '@polkadot/util-crypto';
 import type { Consumer, Producer } from '@platformatic/kafka';
 import { describe, expect, it, vi } from 'vitest';
 import { createBlockchainAnchorService } from '../src/index.js';
@@ -157,6 +158,21 @@ describe('blockchain-anchor resilience', () => {
     expect(test.commits).toEqual([]);
     await test.service.stop();
   });
+
+  it.each([{}, { cps: {} }])(
+    'fails closed when the finalized CPS payload query is unavailable',
+    async (query) => {
+      const test = setup([record()]);
+      test.api.at = vi.fn(async () => ({
+        query,
+      })) as unknown as ApiPromise['at'];
+      await test.service.start();
+      await vi.waitFor(() => expect(test.recover).toHaveBeenCalledOnce());
+      expect(test.submit).not.toHaveBeenCalled();
+      expect(test.commits).toEqual([]);
+      await test.service.stop();
+    }
+  );
 
   it('changes readiness on loop rejection without affecting liveness', async () => {
     let fail!: (error: Error) => void;
@@ -398,7 +414,7 @@ function createBatchedMessage(
     sensorIds: [Buffer.alloc(32, 1)],
     uncompressedSize: payload.length * 2,
     compressedSize: payload.length,
-    payloadHash: Buffer.alloc(32, 3),
+    payloadHash: blake2AsU8a(payload, 256),
   });
   const envelope = create(EnvelopeSchema, {
     eventId,

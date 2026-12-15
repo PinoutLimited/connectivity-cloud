@@ -21,7 +21,7 @@ import { tcp } from '@libp2p/tcp';
 import { webSockets } from '@libp2p/websockets';
 import { identify } from '@libp2p/identify';
 import { generateKeyPair, generateKeyPairFromSeed } from '@libp2p/crypto/keys';
-import type { PrivateKey } from '@libp2p/interface';
+import type { Ed25519PrivateKey } from '@libp2p/interface';
 import { multiaddr, type Multiaddr } from '@multiformats/multiaddr';
 import type { PubsubBroadcasterConfig } from './config.js';
 import { messageIdFn } from './message-id.js';
@@ -63,18 +63,44 @@ function parseSeedHex(seedHex: string): Uint8Array {
 export async function loadLibp2pIdentity(
   seedHex: string | undefined,
   onEphemeral?: () => void
-): Promise<PrivateKey> {
-  if (seedHex) {
-    const seed = parseSeedHex(seedHex);
+): Promise<Ed25519PrivateKey> {
+  const seed = seedHex ? parseSeedHex(seedHex) : undefined;
+  if (seed) {
     if (seed.length !== SEED_LENGTH_BYTES) {
       throw new Error(
         `libp2p private key seed must be ${SEED_LENGTH_BYTES} bytes`
       );
     }
-    return generateKeyPairFromSeed('Ed25519', seed);
+  } else {
+    onEphemeral?.();
   }
-  onEphemeral?.();
-  return generateKeyPair('Ed25519');
+
+  const key = seed
+    ? await generateKeyPairFromSeed('Ed25519', seed)
+    : await generateKeyPair('Ed25519');
+  const publicKey = key.publicKey;
+  // The v2 and v3 interfaces use incompatible Uint8ArrayList types.
+  return {
+    type: key.type,
+    raw: key.raw,
+    equals: key.equals.bind(key),
+    sign: (data, options) =>
+      key.sign(data instanceof Uint8Array ? data : data.subarray(), options),
+    publicKey: {
+      type: publicKey.type,
+      raw: publicKey.raw,
+      equals: publicKey.equals.bind(publicKey),
+      toMultihash: publicKey.toMultihash.bind(publicKey),
+      toCID: publicKey.toCID.bind(publicKey),
+      toString: publicKey.toString.bind(publicKey),
+      verify: (data, signature, options) =>
+        publicKey.verify(
+          data instanceof Uint8Array ? data : data.subarray(),
+          signature,
+          options
+        ),
+    },
+  };
 }
 
 function parseReservedPeers(reservedPeers: string[]): Multiaddr[] {
